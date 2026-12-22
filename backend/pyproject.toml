@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.168.4",
     "httpx>=0.29.0",
     "mcp<2",
+    "openai>=3.74.1",
     "passlib[bcrypt]>=1.9.6",
     "psycopg2-binary>=2.9.13",
     "pydantic>=2.14.4",
