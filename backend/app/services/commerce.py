@@ -16,6 +16,15 @@ from app.services.guardrails import (
 # Lifecycle stages required by M2
 ORDER_STAGES = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
 
+# Keeps references to active background simulator tasks so Python doesn't cancel them mid-delivery.
+_ACTIVE_SIMULATORS: set[asyncio.Task] = set()
+
+
+def start_order_simulator(order_id: str, step_seconds: int = 8) -> None:
+    task = asyncio.create_task(simulate_order_lifecycle(order_id, step_seconds))
+    _ACTIVE_SIMULATORS.add(task)
+    task.add_done_callback(_ACTIVE_SIMULATORS.discard)
+
 
 def search_restaurants_service(
     db: Session,
@@ -188,10 +197,9 @@ def add_to_cart_service(
     if not allowed:
         return {"error": reason, "blocked_by_guardrail": True}
 
-    # Single-restaurant cart rule (just like Swiggy/Zomato): if switching restaurants, reject or notify
+    # Single-restaurant cart rule (just like Swiggy/Zomato): if switching restaurants, clear old items first
     existing_items = db.query(CartItem).filter(CartItem.user_id == user.id).all()
     if existing_items and existing_items[0].dish.restaurant_id != dish.restaurant_id:
-        # Clear previous restaurant's cart automatically or warn? Let's clear old restaurant items cleanly and note it.
         for item in existing_items:
             db.delete(item)
 
@@ -216,7 +224,13 @@ def clear_cart_service(db: Session, user: User) -> Dict[str, Any]:
 
 
 def view_cart_service(db: Session, user: User) -> Dict[str, Any]:
-    cart_items = db.query(CartItem).filter(CartItem.user_id == user.id).all()
+    # Deterministic ordering so cart snapshots match reliably during place_order
+    cart_items = (
+        db.query(CartItem)
+        .filter(CartItem.user_id == user.id)
+        .order_by(CartItem.id.asc())
+        .all()
+    )
     if not cart_items:
         return {"restaurant": None, "items": [], "total_amount": 0, "estimated_eta_minutes": 0}
 
