@@ -9,9 +9,11 @@ load_dotenv()
 # Local SQLite file for development; swap to Supabase/Neon Postgres URL in production
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./twiggy.db").strip().strip('"').strip("'")
 
-# SQLAlchemy expects postgresql:// (some hosts still hand out postgres://)
+# SQLAlchemy 2.1 defaults postgresql:// to psycopg (v3), while this project uses psycopg2-binary
 if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 is_sqlite = DATABASE_URL.startswith("sqlite")
 
