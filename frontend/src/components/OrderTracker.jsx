@@ -44,7 +44,7 @@ export default function OrderTracker({
 
     const startStream = async () => {
       try {
-        const res = await fetch(`/api/orders/${encodeURIComponent(activeOrderId)}/stream`, {
+        const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(activeOrderId)}/stream`), {
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         })

@@ -69,7 +69,7 @@ export default function ProfileGate({ onAuthenticated, initialError = '' }) {
     }
 
     try {
-      const res = await fetch('/api/eval/token', {
+      const res = await fetch(apiUrl('/api/eval/token'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(apiPayload),
@@ -86,7 +86,7 @@ export default function ProfileGate({ onAuthenticated, initialError = '' }) {
       let resolvedAddress = ''
       const customAddr = address.trim()
       if (customAddr.length >= 5) {
-        const addrRes = await fetch('/api/profile/address', {
+        const addrRes = await fetch(apiUrl('/api/profile/address'), {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -99,7 +99,7 @@ export default function ProfileGate({ onAuthenticated, initialError = '' }) {
           resolvedAddress = addrData.address || customAddr
         }
       } else {
-        const profRes = await fetch('/api/profile', {
+        const profRes = await fetch(apiUrl('/api/profile'), {
           headers: { Authorization: `Bearer ${data.token}` },
         }).catch(() => null)
         if (profRes?.ok) {

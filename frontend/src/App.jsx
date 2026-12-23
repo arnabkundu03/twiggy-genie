@@ -204,7 +204,7 @@ export default function App() {
   useEffect(() => {
     if (!session?.token) return
     let active = true
-    fetch('/api/profile', {
+    fetch(apiUrl('/api/profile'), {
       headers: { Authorization: `Bearer ${session.token}` },
     })
       .then((res) => (res.ok ? res.json() : null))
@@ -224,7 +224,7 @@ export default function App() {
   const loadOrders = useCallback(async () => {
     if (!session?.token) return
     try {
-      const res = await fetch('/api/orders', {
+      const res = await fetch(apiUrl('/api/orders'), {
         headers: { Authorization: `Bearer ${session.token}` },
       })
       if (res.status === 401) {
@@ -293,7 +293,7 @@ export default function App() {
     setAddressSaving(true)
     setAddressError('')
     try {
-      const res = await fetch('/api/profile/address', {
+      const res = await fetch(apiUrl('/api/profile/address'), {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -448,7 +448,7 @@ export default function App() {
     }
 
     try {
-      const res = await fetch('/api/chat', {
+      const res = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
