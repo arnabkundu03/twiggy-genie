@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ArrowRight, Check, Home, MapPin, ShieldCheck, Utensils, Zap } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import FoodBackdrop from './FoodBackdrop'
+import { apiUrl } from '../lib/api'
 
 const COMMON_ALLERGENS = ['peanut', 'dairy', 'gluten', 'shellfish', 'soy', 'tree_nut', 'egg']
 const DIET_OPTIONS = [

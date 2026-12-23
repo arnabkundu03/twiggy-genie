@@ -24,6 +24,7 @@ import OrderTracker from './components/OrderTracker'
 import ProfileGate from './components/ProfileGate'
 import ToolTrace from './components/ToolTrace'
 import { readSseStream } from './lib/sse'
+import { apiUrl } from './lib/api'
 
 const STORAGE_KEY = 'twiggy_genie_active_v2'
 const LEGACY_STORAGE_KEY = 'twiggy_genie_session_v1'

@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,7 +10,9 @@ from app.seed import seed_database
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 1. Seed restaurants & dishes if DB is empty
-    seed_database()
+    #    (Set SKIP_SEED_ON_STARTUP=true once hosted Postgres is seeded for faster cold starts.)
+    if os.getenv("SKIP_SEED_ON_STARTUP", "").strip().lower() not in ("1", "true", "yes"):
+        seed_database()
     # 2. Required when mounting FastMCP inside FastAPI: starts the MCP Streamable HTTP session manager.
     #    Without this block, calls to /mcp fail with "Task group is not initialized".
     async with mcp.session_manager.run():
@@ -23,9 +26,18 @@ app = FastAPI(title="Twiggy Genie API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(MCPAuthMiddleware)
 
 # 2. Add CORSMiddleware SECOND so preflight OPTIONS and 401 responses still carry CORS headers.
+#    Set CORS_ORIGINS in production, e.g.:
+#    CORS_ORIGINS=https://your-app.vercel.app,http://localhost:5173
+raw_origins = os.getenv("CORS_ORIGINS", "*").strip().strip('"').strip("'")
+allow_origins = (
+    ["*"]
+    if not raw_origins or raw_origins == "*"
+    else [o.strip().rstrip("/") for o in raw_origins.split(",") if o.strip()]
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allow_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

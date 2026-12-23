@@ -8,6 +8,7 @@ import {
   Truck,
 } from 'lucide-react'
 import { readSseStream } from '../lib/sse'
+import { apiUrl } from '../lib/api'
 
 const STAGES = [
   { key: 'PLACED', label: 'Order Placed', icon: PackageCheck },
