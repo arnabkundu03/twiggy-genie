@@ -1,7 +1,7 @@
 import asyncio
 import json
 from typing import Dict, List
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -20,6 +20,49 @@ class ChatRequest(BaseModel):
     )
 
 
+class UpdateAddressRequest(BaseModel):
+    address: str = Field(..., min_length=5, max_length=300)
+
+
+@router.get("/profile")
+def get_my_profile(user: User = Depends(get_current_user)):
+    """Returns the authenticated user's verified profile (including current delivery address)."""
+    return {
+        "id": user.id,
+        "name": user.name,
+        "city": user.city,
+        "address": user.address,
+        "diet": user.diet,
+        "allergens": user.allergens or [],
+        "default_budget": user.default_budget,
+    }
+
+
+@router.put("/profile/address")
+def update_my_address(
+    req: UpdateAddressRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Updates the user's verified delivery address directly (never exposed as an LLM tool)."""
+    cleaned = req.address.strip()
+    if len(cleaned) < 5:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a complete delivery address (at least 5 characters).",
+        )
+    db_user = db.query(User).filter(User.id == user.id).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    db_user.address = cleaned
+    db.commit()
+    db.refresh(db_user)
+    return {
+        "address": db_user.address,
+        "city": db_user.city,
+    }
+
+
 @router.post("/chat")
 async def chat_with_genie(
     req: ChatRequest,
@@ -31,7 +74,7 @@ async def chat_with_genie(
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",  # Stops reverse proxies from buffering SSE chunks
+            "X-Accel-Buffering": "no",
         },
     )
 
@@ -71,7 +114,7 @@ async def stream_order_status(
     """G3: Streams live order lifecycle transitions over SSE until DELIVERED or CANCELLED."""
     async def event_generator():
         last_status = None
-        for _ in range(60):  # Safety cap (~2 minutes max connection)
+        for _ in range(60):
             db = SessionLocal()
             try:
                 data = track_order_service(db, user, order_id)
