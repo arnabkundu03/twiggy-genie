@@ -63,19 +63,23 @@ async def _create_completion_with_short_retry(
     client: AsyncOpenAI,
     max_short_retries: int = 2,
     max_json_retries: int = 2,
-    max_wait_seconds: float = 20.0,
+    max_wait_seconds: float = 45.0,
     allow_text_fallback: bool = False,
     **kwargs: Any,
 ) -> Any:
-    """Retries brief TPM 429 cooldowns (<=20s) and malformed tool-call JSON 400s."""
+    """Retries brief TPM 429 cooldowns (<=45s) and malformed tool-call JSON 400s."""
     rate_attempts = 0
     json_attempts = 0
+    force_text_only = False
     raw_temp = kwargs.get("temperature")
     base_temp = 0.0 if raw_temp is None else float(raw_temp)
 
     while True:
         req_kwargs = dict(kwargs)
-        if json_attempts > 0:
+        if force_text_only:
+            req_kwargs["tool_choice"] = "none"
+            req_kwargs["temperature"] = 0.0
+        elif json_attempts > 0:
             # Slightly adjust temperature on retry so the model doesn't repeat the same broken JSON
             req_kwargs["temperature"] = min(0.4, base_temp + 0.15 * json_attempts)
 
@@ -98,7 +102,7 @@ async def _create_completion_with_short_retry(
                 await asyncio.sleep(delay)
                 continue
 
-            if _is_tool_json_error(exc):
+            if _is_tool_json_error(exc) and not force_text_only:
                 if json_attempts < max_json_retries:
                     json_attempts += 1
                     print(
@@ -115,12 +119,8 @@ async def _create_completion_with_short_retry(
                         "(tool_choice='none')",
                         flush=True,
                     )
-                    fallback_kwargs = {
-                        **kwargs,
-                        "tool_choice": "none",
-                        "temperature": 0.0,
-                    }
-                    return await client.chat.completions.create(**fallback_kwargs)
+                    force_text_only = True
+                    continue
 
             raise
 
@@ -140,29 +140,28 @@ MCP_TOOL_MAP = {
     "cancel_order": cancel_order,
 }
 
-# JSON Schema definitions handed to the LLM for function calling
+# Compact JSON Schema definitions (plain optional types avoid union-type JSON slips and save TPM tokens)
 TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
             "name": "search_restaurants",
             "description": (
-                "Search open Twiggy restaurants that have safe dishes matching the user's diet, "
-                "allergens, and filters. Does NOT accept min_spice or max_spice (use get_menu for spice filtering). "
-                "Omit optional parameters you do not need instead of passing null."
+                "Search open Twiggy restaurants with safe dishes matching user diet/allergens. "
+                "No spice filters here (use get_menu for spice). Omit unused optional args."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "city": {"type": ["string", "null"], "description": "City name (defaults to user profile city)"},
-                    "cuisine": {"type": ["string", "null"], "description": "Cuisine like South Indian, North Indian, Biryani, Chinese, Street Food, Desserts, Healthy, Seafood"},
-                    "query": {"type": ["string", "null"], "description": "Restaurant name or cuisine keyword"},
-                    "min_rating": {"type": ["number", "null"], "description": "Minimum rating (0-5)"},
-                    "max_price": {"type": ["integer", "null"], "description": "Max dish price in INR"},
-                    "max_eta_minutes": {"type": ["integer", "null"], "description": "Max delivery ETA in minutes"},
-                    "veg_only": {"type": ["boolean", "null"]},
-                    "open_only": {"type": ["boolean", "null"]},
-                    "limit": {"type": ["integer", "null"]},
+                    "city": {"type": "string", "description": "Defaults to profile city"},
+                    "cuisine": {"type": "string"},
+                    "query": {"type": "string", "description": "Name or cuisine keyword"},
+                    "min_rating": {"type": "number", "description": "0-5"},
+                    "max_price": {"type": "integer", "description": "Max INR"},
+                    "max_eta_minutes": {"type": "integer"},
+                    "veg_only": {"type": "boolean"},
+                    "open_only": {"type": "boolean"},
+                    "limit": {"type": "integer"},
                 },
             },
         },
@@ -172,19 +171,18 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_menu",
             "description": (
-                "Get a restaurant's menu filtered by user diet/allergens, price, spice_level (0-5), and ETA. "
-                "Restaurant IDs use R + 3 digits (e.g., R001, R049, R115). "
-                "Omit optional parameters you do not need instead of passing null."
+                "Get restaurant menu filtered by diet, allergens, price, spice (0-5), and ETA. "
+                "Restaurant IDs: R + 3 digits (e.g., R001). Omit unused optional args."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "restaurant_id": {"type": "string", "description": "Exact ID with R + 3 digits like R001 or R049"},
-                    "max_price": {"type": ["integer", "null"]},
-                    "min_spice": {"type": ["integer", "null"], "description": "0 (no spice) to 5 (very spicy)"},
-                    "max_spice": {"type": ["integer", "null"]},
-                    "max_eta_minutes": {"type": ["integer", "null"]},
-                    "include_unsafe": {"type": ["boolean", "null"], "description": "Set true only if explaining why a requested dish is blocked"},
+                    "restaurant_id": {"type": "string", "description": "R + 3 digits like R001"},
+                    "max_price": {"type": "integer"},
+                    "min_spice": {"type": "integer", "description": "0-5"},
+                    "max_spice": {"type": "integer", "description": "0-5"},
+                    "max_eta_minutes": {"type": "integer"},
+                    "include_unsafe": {"type": "boolean", "description": "True only to explain why a dish is blocked"},
                 },
                 "required": ["restaurant_id"],
             },
@@ -195,15 +193,14 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "add_to_cart",
             "description": (
-                "Add a dish to cart. Call once per dish (supports adding multiple dishes in one turn). "
-                "Dish IDs use D + 4 digits (e.g., D0001). Set quantity <= 0 to remove a dish. "
-                "Guardrails block closed restaurants, allergens, and diet violations."
+                "Add/remove a dish (one call per dish; quantity<=0 removes). "
+                "Dish IDs: D + 4 digits (e.g., D0001). Enforces closed/allergen/diet guardrails."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "dish_id": {"type": "string", "description": "Exact dish ID with D + 4 digits like D0001"},
-                    "quantity": {"type": ["integer", "null"], "description": "Number of servings (defaults to 1). Set <= 0 to remove."},
+                    "dish_id": {"type": "string", "description": "D + 4 digits like D0001"},
+                    "quantity": {"type": "integer", "description": "Default 1; <=0 removes"},
                 },
                 "required": ["dish_id"],
             },
@@ -213,7 +210,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "view_cart",
-            "description": "View the user's current cart, total INR, ETA, and whether it exceeds budget or INR 2000.",
+            "description": "View current cart, total INR, ETA, and budget/INR 2000 flags.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -221,7 +218,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "preview_order",
-            "description": "Validate the cart and generate a 5-minute single-use confirmation_id required before place_order.",
+            "description": "Validate cart and create a 5-min single-use confirmation_id required before place_order.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -229,12 +226,12 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "place_order",
-            "description": "Place an order ONLY after the user explicitly confirmed the preview. Orders > INR 2000 require a second explicit confirmation and high_value_confirmed=true.",
+            "description": "Place order ONLY after user confirms preview. Orders > INR 2000 need second confirm and high_value_confirmed=true.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "confirmation_id": {"type": "string", "description": "Exact CONF-... ID from preview_order"},
-                    "high_value_confirmed": {"type": ["boolean", "null"]},
+                    "confirmation_id": {"type": "string", "description": "Exact CONF-... ID"},
+                    "high_value_confirmed": {"type": "boolean"},
                 },
                 "required": ["confirmation_id"],
             },
@@ -244,7 +241,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "track_order",
-            "description": "Track live status of an order belonging to the user.",
+            "description": "Track live status of a user order.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -258,7 +255,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "cancel_order",
-            "description": "Cancel an order if it is not yet out for delivery or delivered.",
+            "description": "Cancel an order not yet out for delivery or delivered.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -269,6 +266,109 @@ TOOL_SCHEMAS = [
         },
     },
 ]
+
+
+# ---------------------------------------------------------------------------
+# Token-budget compaction helpers (never mutate UI payloads)
+# ---------------------------------------------------------------------------
+
+_DROP_LLM_KEYS = {
+    "image_url",
+    "image",
+    "photo_url",
+    "thumbnail_url",
+    "created_at",
+    "updated_at",
+}
+
+
+def _compact_value(val: Any) -> Any:
+    """Recursively strips UI-only keys, nulls, empty strings, and oversized descriptions."""
+    if isinstance(val, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in val.items():
+            if k in _DROP_LLM_KEYS or v is None or v == "":
+                continue
+            if k == "description" and isinstance(v, str) and len(v) > 100:
+                cleaned[k] = v[:97].rstrip() + "..."
+            else:
+                cleaned[k] = _compact_value(v)
+        return cleaned
+    if isinstance(val, list):
+        return [_compact_value(item) for item in val]
+    return val
+
+
+def _compact_for_llm(tool_name: str, result: Any, max_chars: Optional[int] = None) -> str:
+    """Returns compact, valid JSON for LLM context without mutating the SSE payload sent to the UI."""
+    cleaned = _compact_value(result)
+    limit_chars = max_chars if max_chars is not None else (2800 if tool_name == "get_menu" else 2200)
+
+    list_key: Optional[str] = None
+    initial_cap: Optional[int] = None
+    if tool_name == "get_menu":
+        initial_cap = 12
+        candidates = ("items", "menu", "dishes")
+    elif tool_name == "search_restaurants":
+        initial_cap = 4
+        candidates = ("restaurants", "results")
+    else:
+        candidates = ()
+
+    if isinstance(cleaned, dict):
+        for key in candidates:
+            if isinstance(cleaned.get(key), list):
+                list_key = key
+                break
+
+    omitted = 0
+    if initial_cap is not None:
+        if list_key and len(cleaned[list_key]) > initial_cap:
+            omitted += len(cleaned[list_key]) - initial_cap
+            cleaned[list_key] = cleaned[list_key][:initial_cap]
+            cleaned["_omitted_count"] = omitted
+        elif isinstance(cleaned, list) and len(cleaned) > initial_cap:
+            omitted += len(cleaned) - initial_cap
+            cleaned = cleaned[:initial_cap]
+
+    text = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
+
+    # Pop trailing entries if still over budget so context stays valid JSON
+    while len(text) > limit_chars:
+        if list_key and isinstance(cleaned, dict) and len(cleaned[list_key]) > 1:
+            cleaned[list_key].pop()
+            omitted += 1
+            cleaned["_omitted_count"] = omitted
+            text = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
+        elif isinstance(cleaned, list) and len(cleaned) > 1:
+            cleaned.pop()
+            text = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
+        else:
+            return text[:limit_chars] + "...(truncated)"
+
+    return text
+
+
+def _compact_history(
+    history: List[Dict[str, str]],
+    max_messages: int = 10,
+    max_old_chars: int = 1200,
+) -> List[Dict[str, str]]:
+    """Keeps recent turns intact and trims oversized older assistant replies without touching CONF-/ORD- IDs."""
+    filtered = [m for m in history if m.get("role") in ("user", "assistant")][-max_messages:]
+    out: List[Dict[str, str]] = []
+    cutoff = max(0, len(filtered) - 4)
+    for idx, m in enumerate(filtered):
+        content = m.get("content", "")
+        if (
+            idx < cutoff
+            and m.get("role") == "assistant"
+            and len(content) > max_old_chars
+            and not re.search(r"conf-|ord-", content, re.IGNORECASE)
+        ):
+            content = content[:max_old_chars].rstrip() + " ...(earlier details trimmed)"
+        out.append({"role": m["role"], "content": content})
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -416,28 +516,32 @@ async def stream_agent_chat(
         yield _sse("done", {"reply": "", "tool_calls_count": 0, "latency_ms": 0})
         return
 
+    try:
+        max_tokens = int(os.getenv("LLM_MAX_TOKENS", "1024"))
+    except ValueError:
+        max_tokens = 1024
+    extra_llm_kwargs: Dict[str, Any] = {"max_tokens": max_tokens} if max_tokens > 0 else {}
+
     latest_user_text = ""
     for m in reversed(history):
         if m.get("role") == "user":
             latest_user_text = m.get("content", "")
             break
 
+    # Check full history before compacting so M4/M5 preview guardrails stay accurate
     can_place_order_now = _is_affirmative(latest_user_text) and _history_has_preview(history[:-1])
 
     past_summary = _build_past_orders_summary(db, user)
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": _build_system_prompt(user, past_summary)}
     ]
-    for m in history[-20:]:  # Cap history window to control latency and token cost
-        role = m.get("role")
-        if role in ("user", "assistant"):
-            messages.append({"role": role, "content": m.get("content", "")})
+    messages.extend(_compact_history(history, max_messages=10, max_old_chars=1200))
 
     final_reply = ""
     last_safety_error = ""
     last_preview: Dict[str, Any] = {}
     try:
-        for _ in range(max_steps):
+        for step in range(max_steps):
             resp = await _create_completion_with_short_retry(
                 client,
                 model=model,
@@ -446,10 +550,17 @@ async def stream_agent_chat(
                 tool_choice="auto",
                 temperature=0.0,
                 allow_text_fallback=(tool_calls_count > 0),
+                **extra_llm_kwargs,
             )
             if resp.usage:
-                total_prompt_tokens += resp.usage.prompt_tokens or 0
-                total_completion_tokens += resp.usage.completion_tokens or 0
+                pt = resp.usage.prompt_tokens or 0
+                ct = resp.usage.completion_tokens or 0
+                total_prompt_tokens += pt
+                total_completion_tokens += ct
+                print(
+                    f"[Twiggy Genie Usage] step={step + 1} prompt={pt} completion={ct} total={pt + ct}",
+                    flush=True,
+                )
 
             msg = resp.choices[0].message
             tool_calls = msg.tool_calls or []
@@ -529,7 +640,7 @@ async def stream_agent_chat(
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": json.dumps(tool_result, ensure_ascii=False),
+                    "content": _compact_for_llm(tool_name, tool_result),
                 })
 
         if not final_reply:
