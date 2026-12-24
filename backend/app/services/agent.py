@@ -53,29 +53,76 @@ def _extract_rate_limit_wait(err_text: str) -> Optional[float]:
     return None
 
 
+def _is_tool_json_error(exc: Exception) -> bool:
+    return bool(
+        re.search(r"failed to parse tool call arguments", str(exc), re.IGNORECASE)
+    )
+
+
 async def _create_completion_with_short_retry(
     client: AsyncOpenAI,
     max_short_retries: int = 2,
+    max_json_retries: int = 2,
     max_wait_seconds: float = 20.0,
+    allow_text_fallback: bool = False,
     **kwargs: Any,
 ) -> Any:
-    """Retries brief TPM 429 cooldowns (<=20s) on the current step; fails fast on long daily caps."""
-    for attempt in range(max_short_retries + 1):
+    """Retries brief TPM 429 cooldowns (<=20s) and malformed tool-call JSON 400s."""
+    rate_attempts = 0
+    json_attempts = 0
+    raw_temp = kwargs.get("temperature")
+    base_temp = 0.0 if raw_temp is None else float(raw_temp)
+
+    while True:
+        req_kwargs = dict(kwargs)
+        if json_attempts > 0:
+            # Slightly adjust temperature on retry so the model doesn't repeat the same broken JSON
+            req_kwargs["temperature"] = min(0.4, base_temp + 0.15 * json_attempts)
+
         try:
-            return await client.chat.completions.create(**kwargs)
+            return await client.chat.completions.create(**req_kwargs)
         except Exception as exc:
-            if not _is_rate_limit_error(exc) or attempt >= max_short_retries:
-                raise
-            wait_s = _extract_rate_limit_wait(str(exc))
-            if wait_s is None or wait_s > max_wait_seconds:
-                raise
-            delay = wait_s + 1.0
-            print(
-                f"[Twiggy Genie 429] Short cooldown {wait_s:.1f}s -> sleeping {delay:.1f}s "
-                f"(retry {attempt + 1}/{max_short_retries})",
-                flush=True,
-            )
-            await asyncio.sleep(delay)
+            err_text = str(exc)
+
+            if _is_rate_limit_error(exc) and rate_attempts < max_short_retries:
+                wait_s = _extract_rate_limit_wait(err_text)
+                if wait_s is None or wait_s > max_wait_seconds:
+                    raise
+                rate_attempts += 1
+                delay = wait_s + 1.0
+                print(
+                    f"[Twiggy Genie 429] Short cooldown {wait_s:.1f}s -> sleeping {delay:.1f}s "
+                    f"(retry {rate_attempts}/{max_short_retries})",
+                    flush=True,
+                )
+                await asyncio.sleep(delay)
+                continue
+
+            if _is_tool_json_error(exc):
+                if json_attempts < max_json_retries:
+                    json_attempts += 1
+                    print(
+                        f"[Twiggy Genie 400] Malformed tool-call JSON -> retrying "
+                        f"({json_attempts}/{max_json_retries})",
+                        flush=True,
+                    )
+                    await asyncio.sleep(0.2)
+                    continue
+
+                if allow_text_fallback and kwargs.get("tools"):
+                    print(
+                        "[Twiggy Genie 400] Falling back to plain-text reply "
+                        "(tool_choice='none')",
+                        flush=True,
+                    )
+                    fallback_kwargs = {
+                        **kwargs,
+                        "tool_choice": "none",
+                        "temperature": 0.0,
+                    }
+                    return await client.chat.completions.create(**fallback_kwargs)
+
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -397,7 +444,8 @@ async def stream_agent_chat(
                 messages=messages,
                 tools=TOOL_SCHEMAS,
                 tool_choice="auto",
-                temperature=0.2,
+                temperature=0.0,
+                allow_text_fallback=(tool_calls_count > 0),
             )
             if resp.usage:
                 total_prompt_tokens += resp.usage.prompt_tokens or 0
